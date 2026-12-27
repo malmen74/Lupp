@@ -3,6 +3,7 @@
     <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
     <OutputType>WinExe</OutputType>
     <AssemblyName>Lupp</AssemblyName>
+    <ApplicationIcon>Lupp.ico</ApplicationIcon>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
@@ -14,6 +15,7 @@
     <Reference Include="System"/>
     <Reference Include="System.Drawing"/>
     <Reference Include="System.Windows.Forms"/>
+    <Content Include="Lupp.ico"/>
     <Compile Include="Lupp.cs.txt"/>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
