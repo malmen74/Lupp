@@ -1,0 +1,170 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using Windows.Storage.Streams;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+
+sealed partial class Lupp
+{
+    static async Task<string> ReadText(Bitmap crop)
+    {
+        var engine=OcrEngine.TryCreateFromUserProfileLanguages();
+        if(engine==null && OcrEngine.AvailableRecognizerLanguages.Count>0)
+            engine=OcrEngine.TryCreateFromLanguage(OcrEngine.AvailableRecognizerLanguages[0]);
+        if(engine==null) throw new NotSupportedException();
+        var area=new Rectangle(Point.Empty,crop.Size);
+        var data=crop.LockBits(area,ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        byte[] bytes=new byte[data.Stride*area.Height];
+        try { Marshal.Copy(data.Scan0,bytes,0,bytes.Length); }
+        finally { crop.UnlockBits(data); }
+        using(var writer=new DataWriter()) {
+            writer.WriteBytes(bytes);
+            using(var image=SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat.Bgra8,
+                area.Width,area.Height,BitmapAlphaMode.Ignore)) {
+                var pending=new TaskCompletionSource<OcrResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var operation=engine.RecognizeAsync(image);
+                operation.Completed=(op,status)=> {
+                    try { pending.SetResult(op.GetResults()); }
+                    catch(Exception ex) { pending.TrySetException(ex); }
+                };
+                var result=await pending.Task;
+                var lines=new System.Collections.Generic.List<string>();
+                foreach(var line in result.Lines) lines.Add(line.Text);
+                return string.Join(Environment.NewLine,lines).Trim();
+            }
+        }
+    }
+
+    bool ocr, reading, sizing;
+    int pressed, generation;
+    double halfWidth=.83, halfHeight=.39;
+    string notice="";
+    DateTime noticeUntil;
+    Rectangle Selection {
+        get {
+            int w=(int)(R*halfWidth), h=(int)(R*halfHeight);
+            return new Rectangle(C-w,C-h,2*w,2*h);
+        }
+    }
+    void ToggleOcr()
+    {
+        ocr=!ocr;
+        generation++;
+        sizing=false;
+        notice="";
+        Decorate();
+        if(Visible) RefreshGlass();
+    }
+    int ButtonAt(Point p)
+    {
+        double x=p.X/ScaleFactor-200,y=p.Y/ScaleFactor-200;
+        if(Math.Abs(x-y)>26) return 0;
+        double along=(x+y)/Math.Sqrt(2);
+        if(along>=241 && along<=292) return 1;
+        return ocr && along>=296 && along<=360 ? 2 : 0;
+    }
+    bool Corner(Point p)
+    {
+        var box=Selection;
+        return ocr && Math.Abs(Math.Abs(p.X-C)-box.Width/2)<=10 &&
+                      Math.Abs(Math.Abs(p.Y-C)-box.Height/2)<=10;
+    }
+    void AdjustBox(Point p)
+    {
+        double w=Math.Max(.15,Math.Abs(p.X-C)/(double)R);
+        double h=Math.Max(.08,Math.Abs(p.Y-C)/(double)R);
+        double factor=Math.Max(1,Math.Sqrt(w*w+h*h)/.95);
+        halfWidth=Math.Max(.15,w/factor);
+        halfHeight=Math.Max(.08,h/factor);
+    }
+    void DrawControls(Graphics g)
+    {
+        using(var font=new Font("Segoe UI",14,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}) {
+            var toggle=new Rectangle(241,-18,51,36);
+            using(var fill=new SolidBrush(Hex(ocr?0x006a61:0x25282b)))
+                g.FillRectangle(fill,toggle);
+            g.DrawRectangle(ocr?Pens.Aquamarine:Pens.Wheat,toggle);
+            g.DrawString("OCR",font,Brushes.Ivory,toggle,align);
+            var action=new Rectangle(296,-18,64,36);
+            if(ocr) {
+                using(var fill=new SolidBrush(Hex(0xffdf98))) g.FillRectangle(fill,action);
+                g.DrawString(reading?"Läser…":"Kopiera",font,Brushes.Black,action,align);
+            } else g.DrawString(zoom.ToString("0.##")+"×",font,Brushes.Wheat,action,align);
+        }
+    }
+    void DrawSelection()
+    {
+        var box=Selection;
+        using(var g=Graphics.FromImage(surface))
+        using(var path=new GraphicsPath())
+        using(var dim=new SolidBrush(Color.FromArgb(95,5,12,22)))
+        using(var border=new Pen(Color.FromArgb(210,0,20,25),4))
+        using(var line=new Pen(Color.Aquamarine,2)) {
+            path.AddEllipse(C-R,C-R,R*2,R*2);
+            path.AddRectangle(box);
+            g.FillPath(dim,path);
+            g.DrawRectangle(border,box);
+            g.DrawRectangle(line,box);
+            foreach(int x in new[]{box.Left,box.Right})
+                foreach(int y in new[]{box.Top,box.Bottom}) {
+                    g.FillRectangle(Brushes.Black,x-5,y-5,10,10);
+                    g.FillRectangle(Brushes.Aquamarine,x-4,y-4,8,8);
+                }
+            string label=reading?"Läser…":DateTime.UtcNow<noticeUntil?notice:"";
+            if(label.Length==0) return;
+            using(var font=new Font("Segoe UI",Math.Max(12,14*ScaleFactor),FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}) {
+                var badge=new Rectangle(C-R*3/4,C+R/2-20,R*3/2,40);
+                g.FillRectangle(Brushes.Black,badge);
+                g.DrawString(label,font,Brushes.White,badge,align);
+            }
+        }
+    }
+    Bitmap CropSelection()
+    {
+        var box=Selection;
+        int w=(int)Math.Ceiling(box.Width/zoom/2), h=(int)Math.Ceiling(box.Height/zoom/2);
+        var crop=new Bitmap(w*6,h*6,PixelFormat.Format32bppArgb);
+        using(var g=Graphics.FromImage(crop)) {
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode=PixelOffsetMode.Half;
+            g.DrawImage(source,new Rectangle(0,0,crop.Width,crop.Height),C-w,C-h,w*2,h*2,GraphicsUnit.Pixel);
+        }
+        return crop;
+    }
+    async void CopySelection()
+    {
+        if(!ocr || reading) return;
+        int id=generation;
+        reading=true;
+        Decorate();
+        try {
+            string text;
+            using(var crop=CropSelection())
+                text=await Task.Run(()=>ReadText(crop));
+            if(IsDisposed || generation!=id) return;
+            if(text.Length==0) notice="Ingen text hittades";
+            else {
+                Clipboard.SetText(text);
+                notice="Text kopierad";
+            }
+        }
+        catch(NotSupportedException) { notice="OCR-språk saknas"; }
+        catch(ExternalException) { notice="Kunde inte kopiera"; }
+        catch(Exception) { notice="OCR misslyckades"; }
+        finally {
+            reading=false;
+            if(!IsDisposed) {
+                if(generation!=id) notice="";
+                noticeUntil=DateTime.UtcNow.AddSeconds(2);
+                Decorate();
+            }
+        }
+    }
+}

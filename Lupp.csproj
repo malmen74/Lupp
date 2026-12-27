@@ -17,6 +17,27 @@
     <Reference Include="System.Windows.Forms"/>
     <Content Include="Lupp.ico"/>
     <Compile Include="Lupp.cs.txt"/>
+    <Compile Include="Ocr.cs.txt"/>
+    <Reference Include="Windows.Foundation">
+      <HintPath>$(SystemRoot)\System32\WinMetadata\Windows.Foundation.winmd</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Media">
+      <HintPath>$(SystemRoot)\System32\WinMetadata\Windows.Media.winmd</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Graphics">
+      <HintPath>$(SystemRoot)\System32\WinMetadata\Windows.Graphics.winmd</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Globalization">
+      <HintPath>$(SystemRoot)\System32\WinMetadata\Windows.Globalization.winmd</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Windows.Storage">
+      <HintPath>$(SystemRoot)\System32\WinMetadata\Windows.Storage.winmd</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
 </Project>

@@ -5,7 +5,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-sealed class Lupp : Form
+sealed partial class Lupp : Form
 {
     int N=520, C=200, R=178;
     float ScaleFactor { get { return C/200f; } }
@@ -98,7 +98,9 @@ sealed class Lupp : Form
         if(e.Button==MouseButtons.Left) {
             grip=e.Location;
             closePressed=OnCloseButton(grip);
-            dragging=!closePressed;
+            pressed=ButtonAt(grip);
+            sizing=Corner(grip);
+            dragging=!closePressed && pressed==0 && !sizing;
             Capture=true;
             if(dragging) Cursor=Cursors.SizeAll;
         }
@@ -106,23 +108,31 @@ sealed class Lupp : Form
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if(!Capture) { closePressed=false; dragging=false; Cursor=Cursors.Hand; }
+        if(!Capture) { pressed=0; sizing=false; closePressed=false; dragging=false; Cursor=Cursors.Hand; }
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
         if(e.Button==MouseButtons.Left) {
             bool exit=closePressed && OnCloseButton(e.Location);
+            int button=pressed;
             closePressed=false;
             Capture=false;
+            if(button!=0 && button==ButtonAt(e.Location)) {
+                if(button==1) ToggleOcr();
+                else CopySelection();
+            }
             if(exit) Close();
         }
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if(closePressed && (Math.Abs(e.X-grip.X)>4 || Math.Abs(e.Y-grip.Y)>4)) {
+        if(sizing) { AdjustBox(e.Location); return; }
+        if(!dragging) Cursor=Corner(e.Location) ? ((e.X-C)*(e.Y-C)>0?Cursors.SizeNWSE:Cursors.SizeNESW) : Cursors.Hand;
+        if((closePressed || pressed!=0) && (Math.Abs(e.X-grip.X)>4 || Math.Abs(e.Y-grip.Y)>4)) {
             closePressed=false;
+            pressed=0;
             dragging=true;
             Cursor=Cursors.SizeAll;
         }
@@ -137,7 +147,7 @@ sealed class Lupp : Form
         if(dib==IntPtr.Zero) throw new OutOfMemoryException();
         old=SelectObject(dc,dib);
         surface=new Bitmap(N,N,N*4,Format,pixels);
-        source=new Bitmap(2*C,2*C,Format);
+        source=new Bitmap(2*C,2*C,PixelFormat.Format32bppRgb);
         frame=new Bitmap(N,N,Format);
         Decorate();
     }
@@ -175,6 +185,8 @@ sealed class Lupp : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if(e.KeyCode==Keys.Escape) Close();
+        if(e.KeyCode==Keys.O && !e.Control) ToggleOcr();
+        if(e.Control && e.KeyCode==Keys.C) CopySelection();
         if(e.KeyCode==Keys.G) Toggle();
         if(e.KeyCode==Keys.D0) { if(e.Control) ResizeGlass(10); else SetZoom(2); }
         if(e.KeyCode==Keys.Add || e.KeyCode==Keys.Oemplus) SetZoom(zoom+.25);
@@ -221,9 +233,7 @@ sealed class Lupp : Form
             }
             using(var b=Metal(new Rectangle(220,-26,180,52),90))
                 foreach(int x in new[]{225,234,362}) g.FillRectangle(b,x,-25,5,50);
-            using(var f=new Font("Segoe UI",15,FontStyle.Bold,GraphicsUnit.Pixel))
-            using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
-                g.DrawString(zoom.ToString("0.##")+"×",f,Brushes.Wheat,new RectangleF(245,-20,125,40),align);
+            DrawControls(g);
             g.ResetTransform(); g.ScaleTransform(ScaleFactor,ScaleFactor);
             // End cap stays upright even though the handle is diagonal.
             g.FillEllipse(Brushes.Black,455,455,40,40);
@@ -260,7 +270,7 @@ sealed class Lupp : Form
             g.CompositingMode=CompositingMode.SourceCopy;
             g.DrawImageUnscaled(frame,0,0);
         }
-        var bits=source.LockBits(new Rectangle(0,0,2*C,2*C),ImageLockMode.ReadOnly,Format);
+        var bits=source.LockBits(new Rectangle(0,0,2*C,2*C),ImageLockMode.ReadOnly,source.PixelFormat);
         try {
             byte* data=(byte*)bits.Scan0;
             for(int y=-R;y<R;y++) {
@@ -268,7 +278,7 @@ sealed class Lupp : Form
                 for(int x=-R;x<R;x++) {
                     double r2=(x*x+y*y)/(double)(R*R);
                     if(r2>=1) continue;
-                    double edge=optics ? Math.Max(0,(r2-.36)/.64) : 0;
+                    double edge=optics && !ocr ? Math.Max(0,(r2-.36)/.64) : 0;
                     edge*=edge;
                     double scale=(1+.061*edge)/zoom;
                     double sx=C+x*scale, sy=C+y*scale;
@@ -288,7 +298,8 @@ sealed class Lupp : Form
                 }
             }
         } finally { source.UnlockBits(bits); }
-        if(optics) using(var g=Graphics.FromImage(surface)) {
+        if(ocr) DrawSelection();
+        else if(optics) using(var g=Graphics.FromImage(surface)) {
             g.ScaleTransform(ScaleFactor,ScaleFactor);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             using(var p=new Pen(Color.FromArgb(110,255,255,255),3){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
@@ -320,6 +331,23 @@ sealed class Lupp : Form
         SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
         using(var app=new Lupp()) {
+            if(args.Length==1 && args[0]=="--ocr-test") {
+                app.ToggleOcr();
+                using(var g=Graphics.FromImage(app.source))
+                using(var font=new Font("Segoe UI",18,FontStyle.Regular,GraphicsUnit.Pixel)) {
+                    g.Clear(Color.White);
+                    g.DrawString("Lupp 12345",font,Brushes.Black,145,185);
+                    g.DrawString("Outside",font,Brushes.Black,145,255);
+                }
+                app.Render();
+                using(var crop=app.CropSelection()) {
+                    try {
+                        var text=System.Threading.Tasks.Task.Run(()=>ReadText(crop)).GetAwaiter().GetResult();
+                        Environment.ExitCode=text.Contains("12345") && !text.Contains("Outside") ? 0 : 2;
+                    } catch(Exception ex) { Environment.ExitCode=ex.HResult; }
+                }
+                return;
+            }
             if(args.Length==1 && args[0]=="--test") {
                 using(var g=Graphics.FromImage(app.source)) {
                     g.Clear(Color.White);
@@ -364,6 +392,16 @@ sealed class Lupp : Form
                 app.timer.Tick+=delegate {
                     frames++;
                     if(frames==2 || frames==6 || frames==10) app.ResizeGlass(frames==2?15:frames==6?6:10);
+                    if(frames==3 || frames==9) {
+                        int pos=(int)(388*app.ScaleFactor);
+                        var click=new MouseEventArgs(MouseButtons.Left,1,pos,pos,0);
+                        app.OnMouseDown(click);
+                        app.OnMouseUp(click);
+                        int copy=(int)(432*app.ScaleFactor);
+                        if(app.ocr!=(frames==3) || app.ButtonAt(new Point(copy,copy))!=(app.ocr?2:0)) {
+                            app.Close(); return;
+                        }
+                    }
                     if(frames==11) {
                         app.OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,475,475,0));
                         app.OnMouseMove(new MouseEventArgs(MouseButtons.Left,0,483,483,0));

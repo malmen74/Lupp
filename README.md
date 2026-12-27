@@ -20,9 +20,17 @@ Dra i handtaget med vänster musknapp. Använd scrollhjulet för att förstora t
 
 Lupp läser skärmområdet i minnet och sparar eller skickar inga skärmbilder. Innehåll som är skyddat mot skärminspelning kan visas som en tom yta.
 
+## Kopiera text med OCR
+
+Tryck på **OCR** på handtaget eller på **O**. Flytta luppen så att texten hamnar i rutan. Dra i ett hörn för att ändra rutans bredd och höjd kring mitten. De optiska effekterna pausas medan du markerar.
+
+Tryck på **Kopiera** eller **Ctrl + C** när luppen har fokus. Vänta på meddelandet **Text kopierad** och klistra in med **Ctrl + V**. Tryck på **OCR** igen för att återgå till vanlig förstoring. Om ingen text hittas behålls det tidigare urklippet.
+
+Windows läser texten lokalt med ett installerat OCR-språk. Vid problem, kontrollera språkfunktionerna i Windows och prova att få med hela textraden. Öka gärna luppens storlek med Ctrl + scroll och minska förstoringen för att få plats med mer text. Kontrollera alltid siffror och specialtecken efter inklistring.
+
 ## Bygg från källkod
 
-Öppna **Lupp.csproj** i Visual Studio 2022 med utvecklingsverktygen för .NET Framework 4.8. Källfilen **Lupp.cs.txt** ingår uttryckligen i projektet för att undvika automatisk kompilering i ett överordnat .NET-projekt.
+Öppna **Lupp.csproj** i Visual Studio 2022 med utvecklingsverktygen för .NET Framework 4.8. Källfilerna **Lupp.cs.txt** och **Ocr.cs.txt** ingår uttryckligen i projektet för att undvika automatisk kompilering i ett överordnat .NET-projekt.
 
 Kör följande i Developer PowerShell för Visual Studio.
 
