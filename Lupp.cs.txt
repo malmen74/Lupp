@@ -1,0 +1,386 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+sealed class Lupp : Form
+{
+    int N=520, C=200, R=178;
+    float ScaleFactor { get { return C/200f; } }
+    int wheelRemainder;
+    const PixelFormat Format=PixelFormat.Format32bppPArgb;
+    Bitmap source, frame;
+
+    readonly Timer timer=new Timer { Interval=25 };
+    double zoom=2;
+    bool optics=true, dragging;
+    Point grip;
+    IntPtr dc, dib, old, pixels;
+    Bitmap surface;
+
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd,uint affinity);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc,int[] info,uint usage,out IntPtr bits,IntPtr section,uint offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd,IntPtr dest,ref Point pos,ref Size size,IntPtr src,ref Point origin,int key,ref int blend,int flags);
+    protected override CreateParams CreateParams {
+        get { var p=base.CreateParams; p.ExStyle |= 0x80000; return p; }
+    }
+
+    Lupp()
+    {
+        Text="Lupp";
+        FormBorderStyle=FormBorderStyle.None;
+        AutoScaleMode=AutoScaleMode.None;
+        TopMost=true;
+        StartPosition=FormStartPosition.Manual;
+        var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+        Bounds=new Rectangle(area.Left+(area.Width-N)/2,area.Top+(area.Height-N)/2,N,N);
+        Cursor=Cursors.Hand;
+        dc=CreateCompatibleDC(IntPtr.Zero);
+        AllocateBuffers();
+        var menu=new ContextMenuStrip();
+        var effect=new ToolStripMenuItem("Optiska effekter (G)") { Checked=true };
+        effect.Click+=delegate { Toggle(); };
+        menu.Opening+=delegate { effect.Checked=optics; };
+        menu.Items.Add(effect);
+        menu.Items.Add("Normal storlek (Ctrl + 0)",null,delegate { ResizeGlass(10); });
+        menu.Items.Add("Återställ till 2× (0)",null,delegate { SetZoom(2); });
+        menu.Items.Add("Avsluta (Esc)",null,delegate { Close(); });
+        ContextMenuStrip=menu;
+        timer.Tick+=delegate { if (!IsIconic(Handle)) RefreshGlass(); };
+    }
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if(!SetWindowDisplayAffinity(Handle,0x11)) {
+            MessageBox.Show("Windows kunde inte undanta luppen från skärmbilden. Kontrollera att skrivbordskomposition är aktiverad.");
+            Close(); return;
+        }
+        RefreshGlass();
+        timer.Start();
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing && dc!=IntPtr.Zero) {
+            timer.Dispose(); ReleaseBuffers();
+            DeleteDC(dc); dc=IntPtr.Zero;
+        }
+        base.Dispose(disposing);
+    }
+    bool closePressed, closeHover;
+    bool OnCloseButton(Point point)
+    {
+        double x=point.X/ScaleFactor-475, y=point.Y/ScaleFactor-475;
+        return x*x+y*y<=19*19;
+    }
+    void HoverClose(bool hover)
+    {
+        if(closeHover==hover) return;
+        closeHover=hover;
+        Decorate();
+    }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        HoverClose(false);
+        base.OnMouseLeave(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if(e.Button==MouseButtons.Left) {
+            grip=e.Location;
+            closePressed=OnCloseButton(grip);
+            dragging=!closePressed;
+            Capture=true;
+            if(dragging) Cursor=Cursors.SizeAll;
+        }
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if(!Capture) { closePressed=false; dragging=false; Cursor=Cursors.Hand; }
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if(e.Button==MouseButtons.Left) {
+            bool exit=closePressed && OnCloseButton(e.Location);
+            closePressed=false;
+            Capture=false;
+            if(exit) Close();
+        }
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if(closePressed && (Math.Abs(e.X-grip.X)>4 || Math.Abs(e.Y-grip.Y)>4)) {
+            closePressed=false;
+            dragging=true;
+            Cursor=Cursors.SizeAll;
+        }
+        HoverClose(!dragging && OnCloseButton(e.Location));
+        if(dragging) Location=new Point(Left+e.X-grip.X,Top+e.Y-grip.Y);
+    }
+    void Toggle() { optics=!optics; Decorate(); }
+    void SetZoom(double z) { zoom=Math.Max(1,Math.Min(8,z)); Decorate(); }
+    void AllocateBuffers()
+    {
+        dib=CreateDIBSection(dc,new int[]{40,N,-N,0x200001,0,0,0,0,0,0},0,out pixels,IntPtr.Zero,0);
+        if(dib==IntPtr.Zero) throw new OutOfMemoryException();
+        old=SelectObject(dc,dib);
+        surface=new Bitmap(N,N,N*4,Format,pixels);
+        source=new Bitmap(2*C,2*C,Format);
+        frame=new Bitmap(N,N,Format);
+        Decorate();
+    }
+    void ReleaseBuffers()
+    {
+        surface.Dispose(); source.Dispose(); frame.Dispose();
+        SelectObject(dc,old); DeleteObject(dib);
+    }
+    void ResizeGlass(int steps)
+    {
+        steps=Math.Max(6,Math.Min(20,steps));
+        int offset=C-20*steps;
+        if(offset==0) return;
+        ReleaseBuffers();
+        C=20*steps;
+        N=52*steps;
+        R=(int)Math.Round(17.8*steps);
+        AllocateBuffers();
+        if(dragging) grip.Offset(-offset,-offset);
+        Bounds=new Rectangle(Left+offset,Top+offset,N,N);
+        if(Visible) RefreshGlass();
+    }
+    void ScrollGlass(int delta,bool resize)
+    {
+        if(!resize) { SetZoom(zoom+delta/480.0); return; }
+        wheelRemainder+=delta;
+        int ticks=wheelRemainder/120;
+        wheelRemainder%=120;
+        ResizeGlass(C/20+ticks);
+    }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        ScrollGlass(e.Delta,(ModifierKeys & Keys.Control)!=0);
+    }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if(e.KeyCode==Keys.Escape) Close();
+        if(e.KeyCode==Keys.G) Toggle();
+        if(e.KeyCode==Keys.D0) { if(e.Control) ResizeGlass(10); else SetZoom(2); }
+        if(e.KeyCode==Keys.Add || e.KeyCode==Keys.Oemplus) SetZoom(zoom+.25);
+        if(e.KeyCode==Keys.Subtract || e.KeyCode==Keys.OemMinus) SetZoom(zoom-.25);
+        base.OnKeyDown(e);
+    }
+
+    static Color Hex(int rgb) { return Color.FromArgb(unchecked((int)0xff000000)|rgb); }
+    static LinearGradientBrush Metal(Rectangle rect,float angle)
+    {
+        var b=new LinearGradientBrush(rect,Color.Black,Color.White,angle);
+        b.InterpolationColors=new ColorBlend {
+            Positions=new float[]{0,.12f,.29f,.42f,.6f,.87f,1},
+            Colors=new[]{Hex(0x39271b),Hex(0xb08243),Hex(0xffedb5),Hex(0xc69b56),Hex(0x704722),Hex(0xe4be77),Hex(0x382216)}
+        };
+        return b;
+    }
+    static void Disc(Graphics g,int radius,Brush brush)
+    {
+        g.FillEllipse(brush,200-radius,200-radius,2*radius,2*radius);
+    }
+    void Decorate()
+    {
+        using(var g=Graphics.FromImage(frame)) {
+            g.Clear(Color.Transparent);
+            g.ScaleTransform(ScaleFactor,ScaleFactor);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            for(int i=0;i<10;i++)
+                using(var b=new SolidBrush(Color.FromArgb(12,0,0,0)))
+                    g.FillEllipse(b,12-i,16-i,382+2*i,382+2*i);
+            g.TranslateTransform(200,200); g.RotateTransform(45);
+            using(var p=new Pen(Color.FromArgb(85,0,0,0),58){EndCap=LineCap.Round})
+                g.DrawLine(p,189,4,392,4);
+            using(var b=Metal(new Rectangle(170,-24,248,48),90)) {
+                g.FillRectangle(b,180,-14,54,28);
+                g.FillRectangle(b,207,-21,28,42);
+                g.FillEllipse(b,363,-24,50,48);
+            }
+            using(var p=new Pen(Hex(0x140f0c),50){EndCap=LineCap.Round})
+                g.DrawLine(p,231,0,382,0);
+            using(var b=new LinearGradientBrush(new Rectangle(229,-24,176,48),Hex(0x202021),Hex(0x090b0e),90)) {
+                b.InterpolationColors=new ColorBlend{Positions=new float[]{0,.23f,.58f,1},Colors=new[]{Hex(0x151719),Hex(0x515557),Hex(0x1e2226),Hex(0x090b0c)}};
+                g.FillRectangle(b,231,-24,154,48);
+            }
+            using(var b=Metal(new Rectangle(220,-26,180,52),90))
+                foreach(int x in new[]{225,234,362}) g.FillRectangle(b,x,-25,5,50);
+            using(var f=new Font("Segoe UI",15,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
+                g.DrawString(zoom.ToString("0.##")+"×",f,Brushes.Wheat,new RectangleF(245,-20,125,40),align);
+            g.ResetTransform(); g.ScaleTransform(ScaleFactor,ScaleFactor);
+            // End cap stays upright even though the handle is diagonal.
+            g.FillEllipse(Brushes.Black,455,455,40,40);
+            using(var rim=Metal(new Rectangle(456,456,38,38),55))
+                g.FillEllipse(rim,456,456,38,38);
+            using(var button=new LinearGradientBrush(new Rectangle(459,459,32,32),
+                  Hex(closeHover?0xff6551:0xad4336),Hex(closeHover?0x9b2016:0x501511),70))
+                g.FillEllipse(button,459,459,32,32);
+            using(var cross=new Pen(Color.Ivory,3){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+                g.DrawLine(cross,469,469,481,481);
+                g.DrawLine(cross,469,481,481,469);
+            }
+            Disc(g,193,Brushes.Black);
+            var box=new Rectangle(8,8,384,384);
+            using(var b=Metal(box,53)) Disc(g,192,b);
+            Disc(g,188,Brushes.Black);
+            using(var b=Metal(box,228)) Disc(g,187,b);
+            Disc(g,181,Brushes.Black);
+            using(var b=Metal(box,60)) Disc(g,179,b);
+            Disc(g,178,Brushes.Black);
+        }
+    }
+    // Bilinear sampling in fixed point. Each channel stays within its byte.
+    unsafe int Sample(byte* data,double x,double y,int channel)
+    {
+        int ix=(int)x, iy=(int)y, fx=(int)((x-ix)*256), fy=(int)((y-iy)*256);
+        byte* a=data+4*(iy*2*C+ix)+channel;
+        byte* b=a+8*C;
+        return ((a[0]*(256-fx)+a[4]*fx)*(256-fy)+(b[0]*(256-fx)+b[4]*fx)*fy+32768)>>16;
+    }
+    unsafe void Render()
+    {
+        using(var g=Graphics.FromImage(surface)) {
+            g.CompositingMode=CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(frame,0,0);
+        }
+        var bits=source.LockBits(new Rectangle(0,0,2*C,2*C),ImageLockMode.ReadOnly,Format);
+        try {
+            byte* data=(byte*)bits.Scan0;
+            for(int y=-R;y<R;y++) {
+                byte* dest=(byte*)pixels+4*((C+y)*N+C);
+                for(int x=-R;x<R;x++) {
+                    double r2=(x*x+y*y)/(double)(R*R);
+                    if(r2>=1) continue;
+                    double edge=optics ? Math.Max(0,(r2-.36)/.64) : 0;
+                    edge*=edge;
+                    double scale=(1+.061*edge)/zoom;
+                    double sx=C+x*scale, sy=C+y*scale;
+                    byte* pixel=dest+4*x;
+                    for(int k=0;k<3;k++) {
+                        int value=Sample(data,sx,sy,k);
+                        if(edge>0) {
+                            double d=(k-1)*edge*.006/zoom;
+                            double u=sx+x*d,v=sy+y*d,h=1.2*edge/zoom;
+                            int blur=Sample(data,u-h,v,k)+Sample(data,u+h,v,k)
+                                +Sample(data,u,v-h,k)+Sample(data,u,v+h,k);
+                            value=(int)((value+blur)*.2*(1-.23*edge)+edge*(k==0?13:6));
+                        }
+                        pixel[k]=(byte)value;
+                    }
+                    pixel[3]=255;
+                }
+            }
+        } finally { source.UnlockBits(bits); }
+        if(optics) using(var g=Graphics.FromImage(surface)) {
+            g.ScaleTransform(ScaleFactor,ScaleFactor);
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var p=new Pen(Color.FromArgb(110,255,255,255),3){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+                g.DrawArc(p,27,27,346,346,201,53);
+                p.Width=1; g.DrawArc(p,30,30,340,340,26,38);
+                p.Color=Color.FromArgb(30,215,244,255); p.Width=7;
+                g.DrawArc(p,35,35,330,330,215,25);
+            }
+        }
+    }
+    void RefreshGlass()
+    {
+        using(var g=Graphics.FromImage(source)) {
+            g.Clear(Color.FromArgb(25,27,30));
+            var rect=Rectangle.Intersect(new Rectangle(Location,source.Size),SystemInformation.VirtualScreen);
+            if(rect.Width<=0 || rect.Height<=0) return;
+            try { g.CopyFromScreen(rect.Left,rect.Top,rect.Left-Left,rect.Top-Top,rect.Size,CopyPixelOperation.SourceCopy); }
+            catch(System.ComponentModel.Win32Exception) { return; }
+        }
+        Render();
+        Point pos=Location, origin=Point.Empty;
+        Size size=new Size(N,N);
+        int blend=0x01ff0000;
+        if(!UpdateLayeredWindow(Handle,IntPtr.Zero,ref pos,ref size,dc,ref origin,0,ref blend,2))
+            throw new System.ComponentModel.Win32Exception();
+    }
+    [STAThread] static void Main(string[] args)
+    {
+        SetProcessDpiAwarenessContext(new IntPtr(-4));
+        Application.EnableVisualStyles();
+        using(var app=new Lupp()) {
+            if(args.Length==1 && args[0]=="--test") {
+                using(var g=Graphics.FromImage(app.source)) {
+                    g.Clear(Color.White);
+                    g.FillRectangle(Brushes.Black,200,200,1,1);
+                    g.FillRectangle(Brushes.Blue,210,200,1,1);
+                }
+                app.Render();
+                const int C=200;
+                if(app.surface.GetPixel(C,C).R!=0 || app.surface.GetPixel(C+20,C).R!=0 ||
+                   app.surface.GetPixel(C+20,C).B!=255 || app.surface.GetPixel(0,0).A!=0)
+                    throw new Exception("Zoom");
+                app.SetZoom(0); app.Render();
+                if(app.zoom!=1 || app.surface.GetPixel(C+177,C).R>=255) throw new Exception("Edge");
+                app.Toggle(); app.Render();
+                if(app.surface.GetPixel(C+177,C).R!=255) throw new Exception("Clean");
+                app.SetZoom(10); app.Render();
+                if(app.zoom!=8 || app.surface.GetPixel(C+80,C).R!=0) throw new Exception("8x");
+                var center=new Point(app.Left+app.C,app.Top+app.C);
+                app.SetZoom(2);
+                foreach(int step in new[]{20,6,10}) {
+                    app.ScrollGlass(120*(step-app.C/20),true);
+                    int c=app.C;
+                    int end=(int)Math.Round(475*app.ScaleFactor);
+                    if(!app.OnCloseButton(new Point(end,end)) || app.OnCloseButton(new Point(c,c)) ||
+                       app.frame.GetPixel(end,end).G<180) throw new Exception("Close button");
+                    if(c!=20*step || app.Left+c!=center.X || app.Top+c!=center.Y || app.zoom!=2)
+                        throw new Exception("Resize");
+                    using(var g=Graphics.FromImage(app.source)) {
+                        g.Clear(Color.White);
+                        g.FillRectangle(Brushes.Blue,c+c/4,c,1,1);
+                    }
+                    app.Render();
+                    if(app.surface.GetPixel(c+c/2,c).R!=0 || app.surface.GetPixel(c+app.R-1,c).R!=255)
+                        throw new Exception("Field");
+                    app.Toggle(); app.SetZoom(1); app.Render(); app.SetZoom(2); app.Toggle();
+                }
+                return;
+            }
+            if(args.Length==1 && args[0]=="--smoke") {
+                Environment.ExitCode=1;
+                int frames=0;
+                app.timer.Tick+=delegate {
+                    frames++;
+                    if(frames==2 || frames==6 || frames==10) app.ResizeGlass(frames==2?15:frames==6?6:10);
+                    if(frames==11) {
+                        app.OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,475,475,0));
+                        app.OnMouseMove(new MouseEventArgs(MouseButtons.Left,0,483,483,0));
+                        app.OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,475,475,0));
+                    }
+                    if(frames==12) {
+                        app.OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,475,475,0));
+                        app.OnMouseUp(new MouseEventArgs(MouseButtons.Left,1,475,475,0));
+                        if(app.IsDisposed) Environment.ExitCode=0;
+                        else app.Close();
+                    }
+                };
+            }
+            Application.Run(app);
+        }
+    }
+}
+
+
+
+
