@@ -21,6 +21,14 @@ Dra i handtaget med vänster musknapp. Använd scrollhjulet för att förstora t
 
 Lupp läser skärmområdet i minnet och sparar eller skickar inga skärmbilder. Innehåll som är skyddat mot skärminspelning kan visas som en tom yta.
 
+## Rektangulärt läge
+
+Vrid hylsan nedåt förbi **Bild** till **Ruta**, eller tryck **R**. Flytta rutan genom att dra i bilden eller zoomvärdet. Dra i hörnen för att anpassa bredd och höjd kring mitten. Hela ytan innanför ramen används.
+
+- **Text** eller **Ctrl + C** läser och kopierar texten med OCR.
+- **Bild** eller **Ctrl + Shift + C** kopierar bilden i originalupplösning utan ram och panel.
+- **Lupp** eller **R** återställer den runda luppen. **×** avslutar programmet.
+
 ## Vridreglage och skärmklipp
 
 Håll ned vänster musknapp på den räfflade hylsan och dra tvärs över handtaget. Från mittläget väljer du OCR genom att dra uppåt och skärmklipp genom att dra nedåt. Släpp när önskad text står vid den fasta pilen. Ett klick utan drag återställer vanlig förstoring.

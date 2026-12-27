@@ -54,6 +54,7 @@ sealed partial class Lupp : Form
         var effect=new ToolStripMenuItem("Optiska effekter (G)") { Checked=true };
         effect.Click+=delegate { Toggle(); };
         menu.Opening+=delegate { effect.Checked=optics; };
+        menu.Items.Add("Växla rektangel (R)",null,delegate { SetMode(mode==Mode.Box?Mode.Normal:Mode.Box); });
         menu.Items.Add(effect);
         menu.Items.Add("Normal storlek (Ctrl + 0)",null,delegate { ResizeGlass(10); });
         menu.Items.Add("Återställ till 2× (0)",null,delegate { SetZoom(2); });
@@ -83,6 +84,7 @@ sealed partial class Lupp : Form
     bool closePressed, closeHover;
     bool OnCloseButton(Point point)
     {
+        if(mode==Mode.Box) return false;
         double x=point.X/ScaleFactor-475, y=point.Y/ScaleFactor-475;
         return x*x+y*y<=19*19;
     }
@@ -127,7 +129,11 @@ sealed partial class Lupp : Form
             closePressed=false;
             Capture=false;
             if(button==1) TurnDial(e.Location,true);
-            if(button==2 && ButtonAt(e.Location)==2) CopySelection();
+            if(button>=2 && ButtonAt(e.Location)==button) {
+                if(button==6) Close();
+                else if(button==5) SetMode(Mode.Normal);
+                else CopySelection(button==4);
+            }
             if(exit) Close();
         }
     }
@@ -208,9 +214,10 @@ sealed partial class Lupp : Form
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if(e.KeyCode==Keys.Escape) Close();
+        if(e.KeyCode==Keys.R && e.Modifiers==Keys.None) SetMode(mode==Mode.Box?Mode.Normal:Mode.Box);
         if(e.KeyCode==Keys.O && !e.Control) ToggleOcr();
         if(e.KeyCode==Keys.S && e.Modifiers==Keys.None) SetMode(mode==Mode.Clip?Mode.Normal:Mode.Clip);
-        if(e.Control && e.KeyCode==Keys.C) CopySelection();
+        if(e.Control && e.KeyCode==Keys.C) CopySelection(e.Shift);
         if(e.KeyCode==Keys.G) Toggle();
         if(e.KeyCode==Keys.D0) { if(e.Control) ResizeGlass(10); else SetZoom(2); }
         if(e.KeyCode==Keys.Add || e.KeyCode==Keys.Oemplus) SetZoom(zoom+.25);
@@ -292,16 +299,19 @@ sealed partial class Lupp : Form
     {
         using(var g=Graphics.FromImage(surface)) {
             g.CompositingMode=CompositingMode.SourceCopy;
-            g.DrawImageUnscaled(frame,0,0);
+            if(mode==Mode.Box) g.Clear(Color.Transparent);
+            else g.DrawImageUnscaled(frame,0,0);
         }
         var bits=source.LockBits(new Rectangle(Point.Empty,source.Size),ImageLockMode.ReadOnly,source.PixelFormat);
         try {
             byte* data=(byte*)bits.Scan0;
-            for(int y=-R;y<R;y++) {
+            int rx=mode==Mode.Box?Selection.Width/2:R;
+            int ry=mode==Mode.Box?Selection.Height/2:R;
+            for(int y=-ry;y<ry;y++) {
                 byte* dest=(byte*)pixels+4*((C+y)*N+C);
-                for(int x=-R;x<R;x++) {
+                for(int x=-rx;x<rx;x++) {
                     double r2=(x*x+y*y)/(double)(R*R);
-                    if(r2>=1) continue;
+                    if(mode!=Mode.Box && r2>=1) continue;
                     double edge=optics && mode==Mode.Normal ? Math.Max(0,(r2-.36)/.64) : 0;
                     edge*=edge;
                     double scale=(1+.061*edge)/zoom;
@@ -322,7 +332,8 @@ sealed partial class Lupp : Form
                 }
             }
         } finally { source.UnlockBits(bits); }
-        if(mode!=Mode.Normal) DrawSelection();
+        if(mode==Mode.Box) DrawBox();
+        else if(mode!=Mode.Normal) DrawSelection();
         else if(optics) using(var g=Graphics.FromImage(surface)) {
             g.ScaleTransform(ScaleFactor,ScaleFactor);
             g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -413,7 +424,7 @@ sealed partial class Lupp : Form
                     app.Render();
                     app.grip=new Point((int)(388*app.ScaleFactor),(int)(388*app.ScaleFactor));
                     Point start=app.grip;
-                    app.TurnDial(new Point(start.X,start.Y+36),true);
+                    app.TurnDial(new Point(start.X,start.Y+(int)(28*app.ScaleFactor)),true);
                     if(app.mode!=Mode.Clip) throw new Exception("Dial");
                     using(var g=Graphics.FromImage(app.source)) {
                         g.Clear(Color.White);
@@ -425,7 +436,23 @@ sealed partial class Lupp : Form
                            image.GetPixel(image.Width/2+40,image.Height/2).R!=0 ||
                            app.surface.GetPixel(c+20,c).R!=0) throw new Exception("Clip");
                     }
-                    app.TurnDial(app.grip,true);
+                    app.TurnDial(new Point(start.X,start.Y+(int)(28*app.ScaleFactor)),true);
+                    if(app.mode!=Mode.Box) throw new Exception("Box dial");
+                    app.AdjustBox(new Point(2*c,2*c));
+                    app.Render();
+                    var area=app.Selection;
+                    using(var clip=app.CropSelection(true)) {
+                        if(clip.Width!=area.Width*2 || clip.Height!=area.Height*2 ||
+                            clip.GetPixel(clip.Width/2+40,clip.Height/2).R!=0 ||
+                            app.surface.GetPixel(area.Left+8,area.Top+8).A!=255 ||
+                            app.surface.GetPixel(0,0).A!=0) throw new Exception("Box crop");
+                    }
+                    for(int i=0;i<4;i++) {
+                        var button=app.PanelButton(i);
+                        if(app.ButtonAt(new Point(button.Left+5,button.Top+5))!=3+i ||
+                           button.Bottom>=app.N) throw new Exception("Panel");
+                    }
+                    app.SetMode(Mode.Normal);
                     app.ScrollGlass(120,false);
                     if(app.mode!=Mode.Normal || app.zoom!=.75) throw new Exception("Return");
                     app.SetZoom(2); app.Toggle();
@@ -450,6 +477,18 @@ sealed partial class Lupp : Form
                         if(app.mode!=(frames==3?Mode.Ocr:frames==5?Mode.Clip:Mode.Normal) || app.ButtonAt(new Point(copy,copy))!=(app.mode!=Mode.Normal?2:0)) {
                             app.Close(); return;
                         }
+                    }
+                    if(frames==7) {
+                        var down=new MouseEventArgs(MouseButtons.Left,1,233,233,0);
+                        var up=new MouseEventArgs(MouseButtons.Left,1,233,253,0);
+                        app.OnMouseDown(down); app.OnMouseMove(up); app.OnMouseUp(up);
+                        if(app.mode!=Mode.Box) { app.Close(); return; }
+                    }
+                    if(frames==8) {
+                        var back=app.PanelButton(2);
+                        var click=new MouseEventArgs(MouseButtons.Left,1,back.Left+10,back.Top+10,0);
+                        app.OnMouseDown(click); app.OnMouseUp(click);
+                        if(app.mode!=Mode.Normal) { app.Close(); return; }
                     }
                     if(frames==11) {
                         app.OnMouseDown(new MouseEventArgs(MouseButtons.Left,1,475,475,0));

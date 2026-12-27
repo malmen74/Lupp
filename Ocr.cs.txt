@@ -40,7 +40,7 @@ sealed partial class Lupp
         }
     }
 
-    enum Mode { Ocr=-1, Normal=0, Clip=1 }
+    enum Mode { Ocr=-1, Normal=0, Clip=1, Box=2 }
     Mode mode;
     bool dialMoved, reading, sizing;
     int pressed, generation;
@@ -49,6 +49,10 @@ sealed partial class Lupp
     DateTime noticeUntil;
     Rectangle Selection {
         get {
+            if(mode==Mode.Box) {
+                int x=(int)(C*boxWidth), y=(int)(C*boxHeight);
+                return new Rectangle(C-x,C-y,x*2,y*2);
+            }
             int w=(int)(R*halfWidth), h=(int)(R*halfHeight);
             return new Rectangle(C-w,C-h,2*w,2*h);
         }
@@ -60,7 +64,7 @@ sealed partial class Lupp
         // Project the drag onto the normal of the 45-degree handle.
         double travel=((double)p.Y-grip.Y-p.X+grip.X)/(Math.Sqrt(2)*ScaleFactor);
         if(Math.Abs(travel)>3) dialMoved=true;
-        sleeve=Math.Max(-1,Math.Min(1,(int)mode+travel/20));
+        sleeve=Math.Max(-1,Math.Min(2,(int)mode+travel/20));
         if(released) {
             Mode next=dialMoved?(Mode)(int)Math.Round(sleeve,MidpointRounding.AwayFromZero):Mode.Normal;
             dialMoved=false;
@@ -82,6 +86,10 @@ sealed partial class Lupp
     }
     int ButtonAt(Point p)
     {
+        if(mode==Mode.Box) {
+            for(int i=0;i<4;i++) if(PanelButton(i).Contains(p)) return 3+i;
+            return 0;
+        }
         double x=p.X/ScaleFactor-200,y=p.Y/ScaleFactor-200;
         double axis=(x+y)/Math.Sqrt(2);
         if(axis>=239 && axis<=294 && Math.Abs(x-y)<=28*Math.Sqrt(2)) return 1;
@@ -98,6 +106,11 @@ sealed partial class Lupp
     }
     void AdjustBox(Point p)
     {
+        if(mode==Mode.Box) {
+            boxWidth=Math.Max(.25,Math.Min(.94,Math.Abs(p.X-C)/(double)C));
+            boxHeight=Math.Max(.08,Math.Min(.94,Math.Abs(p.Y-C)/(double)C));
+            return;
+        }
         double w=Math.Max(.15,Math.Abs(p.X-C)/(double)R);
         double h=Math.Max(.08,Math.Abs(p.Y-C)/(double)R);
         double factor=Math.Max(1,Math.Sqrt(w*w+h*h)/.95);
@@ -128,7 +141,7 @@ sealed partial class Lupp
             }
         }
         using(var label=new Font("Segoe UI",11,FontStyle.Bold,GraphicsUnit.Pixel))
-        for(int i=-1;i<=1;i++) {
+        for(int i=-1;i<=2;i++) {
             double theta=(sleeve-i)*.92;
             if(Math.Abs(theta)>1.38) continue;
             float depth=(float)Math.Cos(theta);
@@ -137,7 +150,7 @@ sealed partial class Lupp
             g.ScaleTransform(1,depth);
             Color tint=i<0?Color.Aquamarine:i>0?Color.Gold:Color.WhiteSmoke;
             using(var ink=new SolidBrush(Color.FromArgb((int)(255*depth),tint)))
-                g.DrawString(i<0?"OCR":i>0?"Bild":"Lupp",label,ink,new RectangleF(-18,-9,36,18),align);
+                g.DrawString(i==2?"Ruta":i<0?"OCR":i>0?"Bild":"Lupp",label,ink,new RectangleF(-18,-9,36,18),align);
             g.Restore(state);
         }
         g.FillPolygon(Brushes.Ivory,new Point[]{new Point(239,0),new Point(230,-5),new Point(230,5)});
@@ -152,6 +165,55 @@ sealed partial class Lupp
                 using(var fill=new SolidBrush(Hex(0xffdf98))) g.FillRectangle(fill,action);
                 g.DrawString(reading?"Läser…":mode==Mode.Clip?"Klipp":"Kopiera",font,Brushes.Black,action,align);
             } else g.DrawString(zoom.ToString("0.##")+"×",font,Brushes.Wheat,action,align);
+        }
+    }
+    double boxWidth=.91, boxHeight=.46;
+    Rectangle PanelBounds {
+        get {
+            int w=Math.Min(360,2*C-6);
+            return new Rectangle(C-w/2,Selection.Bottom+12,w,38);
+        }
+    }
+    Rectangle PanelButton(int index)
+    {
+        var bar=PanelBounds;
+        int cell=(bar.Width-36)/4;
+        return index==3 ? new Rectangle(bar.Right-32,bar.Y+4,28,30)
+                        : new Rectangle(bar.X+cell*(index+1),bar.Y+4,cell-3,30);
+    }
+    void DrawBox()
+    {
+        var box=Selection;
+        var bar=PanelBounds;
+        using(var g=Graphics.FromImage(surface))
+        using(var rim=Metal(Rectangle.Inflate(box,5,5),55))
+        using(var border=new Pen(rim,4))
+        using(var panel=new SolidBrush(Hex(0x202428)))
+        using(var font=new Font("Segoe UI",bar.Width<300?11:13,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}) {
+            g.DrawRectangle(border,Rectangle.Inflate(box,3,3));
+            g.DrawRectangle(Pens.Black,Rectangle.Inflate(box,1,1));
+            foreach(int x in new[]{box.Left,box.Right})
+                foreach(int y in new[]{box.Top,box.Bottom}) {
+                    g.FillRectangle(panel,x-5,y-5,10,10);
+                    g.FillRectangle(Brushes.Wheat,x-3,y-3,6,6);
+                }
+            g.FillRectangle(panel,bar);
+            g.DrawRectangle(Pens.Wheat,bar);
+            g.DrawString(zoom.ToString("0.##")+"×",font,Brushes.Wheat,
+                new Rectangle(bar.X,bar.Y,PanelButton(0).Left-bar.X,bar.Height),align);
+            for(int i=0;i<4;i++) {
+                var button=PanelButton(i);
+                g.FillRectangle(i==0?Brushes.Aquamarine:i==1?Brushes.Wheat:i==2?Brushes.SlateGray:Brushes.Firebrick,button);
+                string label=i==0?"Text":i==1?"Bild":i==2?"Lupp":"×";
+                g.DrawString(label,font,i<2?Brushes.Black:Brushes.White,button,align);
+            }
+            string message=reading?"Läser…":DateTime.UtcNow<noticeUntil?notice:"";
+            if(message.Length>0) {
+                var badge=new Rectangle(C-95,bar.Bottom+2,190,20);
+                g.FillRectangle(panel,badge);
+                g.DrawString(message,font,Brushes.White,badge,align);
+            }
         }
     }
     void DrawSelection()
@@ -187,7 +249,8 @@ sealed partial class Lupp
         var box=Selection;
         int w=(int)Math.Ceiling(box.Width/zoom/2), h=(int)Math.Ceiling(box.Height/zoom/2);
         if(original) return source.Clone(new Rectangle(center-w,center-h,w*2,h*2),PixelFormat.Format32bppRgb);
-        var crop=new Bitmap(w*6,h*6,PixelFormat.Format32bppArgb);
+        int factor=Math.Min(3,(int)OcrEngine.MaxImageDimension/(2*Math.Max(w,h)));
+        var crop=new Bitmap(w*2*factor,h*2*factor,PixelFormat.Format32bppArgb);
         using(var g=Graphics.FromImage(crop)) {
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode=PixelOffsetMode.Half;
@@ -195,10 +258,10 @@ sealed partial class Lupp
         }
         return crop;
     }
-    async void CopySelection()
+    async void CopySelection(bool imageOnly=false)
     {
         if(mode==Mode.Normal || reading) return;
-        if(mode==Mode.Clip) {
+        if(mode==Mode.Clip || (mode==Mode.Box && imageOnly)) {
             try {
                 using(var image=CropSelection(true)) Clipboard.SetImage(image);
                 notice="Bild kopierad";
