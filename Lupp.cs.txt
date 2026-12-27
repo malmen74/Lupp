@@ -5,6 +5,11 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.0.0")]
+[assembly: System.Reflection.AssemblyProduct("Lupp")]
+
 sealed partial class Lupp : Form
 {
     int N=520, C=200, R=178;
@@ -99,6 +104,7 @@ sealed partial class Lupp : Form
             grip=e.Location;
             closePressed=OnCloseButton(grip);
             pressed=ButtonAt(grip);
+            dialMoved=false;
             sizing=Corner(grip);
             dragging=!closePressed && pressed==0 && !sizing;
             Capture=true;
@@ -108,6 +114,7 @@ sealed partial class Lupp : Form
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
+        if(!Capture && pressed==1) { sleeve=(int)mode; Decorate(); }
         if(!Capture) { pressed=0; sizing=false; closePressed=false; dragging=false; Cursor=Cursors.Hand; }
     }
     protected override void OnMouseUp(MouseEventArgs e)
@@ -116,20 +123,20 @@ sealed partial class Lupp : Form
         if(e.Button==MouseButtons.Left) {
             bool exit=closePressed && OnCloseButton(e.Location);
             int button=pressed;
+            pressed=0;
             closePressed=false;
             Capture=false;
-            if(button!=0 && button==ButtonAt(e.Location)) {
-                if(button==1) ToggleOcr();
-                else CopySelection();
-            }
+            if(button==1) TurnDial(e.Location,true);
+            if(button==2 && ButtonAt(e.Location)==2) CopySelection();
             if(exit) Close();
         }
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if(pressed==1) { TurnDial(e.Location,false); return; }
         if(sizing) { AdjustBox(e.Location); return; }
-        if(!dragging) Cursor=Corner(e.Location) ? ((e.X-C)*(e.Y-C)>0?Cursors.SizeNWSE:Cursors.SizeNESW) : Cursors.Hand;
+        if(!dragging) Cursor=ButtonAt(e.Location)==1 ? Cursors.SizeNESW : Corner(e.Location) ? ((e.X-C)*(e.Y-C)>0?Cursors.SizeNWSE:Cursors.SizeNESW) : Cursors.Hand;
         if((closePressed || pressed!=0) && (Math.Abs(e.X-grip.X)>4 || Math.Abs(e.Y-grip.Y)>4)) {
             closePressed=false;
             pressed=0;
@@ -140,14 +147,30 @@ sealed partial class Lupp : Form
         if(dragging) Location=new Point(Left+e.X-grip.X,Top+e.Y-grip.Y);
     }
     void Toggle() { optics=!optics; Decorate(); }
-    void SetZoom(double z) { zoom=Math.Max(1,Math.Min(8,z)); Decorate(); }
+    int center;
+    void SetZoom(double z,bool wide=false)
+    {
+        zoom=Math.Max(wide ? .5 : Math.Min(1,zoom),Math.Min(8,z));
+        if(center!=(zoom<1?2*C:C)) {
+            source.Dispose();
+            AllocateSource();
+        }
+        Decorate();
+        if(Visible) RefreshGlass();
+    }
+    void AllocateSource()
+    {
+        // At half zoom the lens samples twice as far from the same screen point.
+        center=zoom<1?2*C:C;
+        source=new Bitmap(2*center,2*center,PixelFormat.Format32bppRgb);
+    }
     void AllocateBuffers()
     {
         dib=CreateDIBSection(dc,new int[]{40,N,-N,0x200001,0,0,0,0,0,0},0,out pixels,IntPtr.Zero,0);
         if(dib==IntPtr.Zero) throw new OutOfMemoryException();
         old=SelectObject(dc,dib);
         surface=new Bitmap(N,N,N*4,Format,pixels);
-        source=new Bitmap(2*C,2*C,PixelFormat.Format32bppRgb);
+        AllocateSource();
         frame=new Bitmap(N,N,Format);
         Decorate();
     }
@@ -170,9 +193,9 @@ sealed partial class Lupp : Form
         Bounds=new Rectangle(Left+offset,Top+offset,N,N);
         if(Visible) RefreshGlass();
     }
-    void ScrollGlass(int delta,bool resize)
+    void ScrollGlass(int delta,bool resize,bool wide=false)
     {
-        if(!resize) { SetZoom(zoom+delta/480.0); return; }
+        if(!resize) { SetZoom(zoom+delta/480.0,wide); return; }
         wheelRemainder+=delta;
         int ticks=wheelRemainder/120;
         wheelRemainder%=120;
@@ -180,12 +203,13 @@ sealed partial class Lupp : Form
     }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
-        ScrollGlass(e.Delta,(ModifierKeys & Keys.Control)!=0);
+        ScrollGlass(e.Delta,(ModifierKeys & Keys.Control)!=0,(ModifierKeys & Keys.Shift)!=0);
     }
     protected override void OnKeyDown(KeyEventArgs e)
     {
         if(e.KeyCode==Keys.Escape) Close();
         if(e.KeyCode==Keys.O && !e.Control) ToggleOcr();
+        if(e.KeyCode==Keys.S && e.Modifiers==Keys.None) SetMode(mode==Mode.Clip?Mode.Normal:Mode.Clip);
         if(e.Control && e.KeyCode==Keys.C) CopySelection();
         if(e.KeyCode==Keys.G) Toggle();
         if(e.KeyCode==Keys.D0) { if(e.Control) ResizeGlass(10); else SetZoom(2); }
@@ -260,8 +284,8 @@ sealed partial class Lupp : Form
     unsafe int Sample(byte* data,double x,double y,int channel)
     {
         int ix=(int)x, iy=(int)y, fx=(int)((x-ix)*256), fy=(int)((y-iy)*256);
-        byte* a=data+4*(iy*2*C+ix)+channel;
-        byte* b=a+8*C;
+        byte* a=data+4*(iy*2*center+ix)+channel;
+        byte* b=a+8*center;
         return ((a[0]*(256-fx)+a[4]*fx)*(256-fy)+(b[0]*(256-fx)+b[4]*fx)*fy+32768)>>16;
     }
     unsafe void Render()
@@ -270,7 +294,7 @@ sealed partial class Lupp : Form
             g.CompositingMode=CompositingMode.SourceCopy;
             g.DrawImageUnscaled(frame,0,0);
         }
-        var bits=source.LockBits(new Rectangle(0,0,2*C,2*C),ImageLockMode.ReadOnly,source.PixelFormat);
+        var bits=source.LockBits(new Rectangle(Point.Empty,source.Size),ImageLockMode.ReadOnly,source.PixelFormat);
         try {
             byte* data=(byte*)bits.Scan0;
             for(int y=-R;y<R;y++) {
@@ -278,10 +302,10 @@ sealed partial class Lupp : Form
                 for(int x=-R;x<R;x++) {
                     double r2=(x*x+y*y)/(double)(R*R);
                     if(r2>=1) continue;
-                    double edge=optics && !ocr ? Math.Max(0,(r2-.36)/.64) : 0;
+                    double edge=optics && mode==Mode.Normal ? Math.Max(0,(r2-.36)/.64) : 0;
                     edge*=edge;
                     double scale=(1+.061*edge)/zoom;
-                    double sx=C+x*scale, sy=C+y*scale;
+                    double sx=center+x*scale, sy=center+y*scale;
                     byte* pixel=dest+4*x;
                     for(int k=0;k<3;k++) {
                         int value=Sample(data,sx,sy,k);
@@ -298,7 +322,7 @@ sealed partial class Lupp : Form
                 }
             }
         } finally { source.UnlockBits(bits); }
-        if(ocr) DrawSelection();
+        if(mode!=Mode.Normal) DrawSelection();
         else if(optics) using(var g=Graphics.FromImage(surface)) {
             g.ScaleTransform(ScaleFactor,ScaleFactor);
             g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -314,9 +338,10 @@ sealed partial class Lupp : Form
     {
         using(var g=Graphics.FromImage(source)) {
             g.Clear(Color.FromArgb(25,27,30));
-            var rect=Rectangle.Intersect(new Rectangle(Location,source.Size),SystemInformation.VirtualScreen);
+            int left=Left+C-center, top=Top+C-center;
+            var rect=Rectangle.Intersect(new Rectangle(new Point(left,top),source.Size),SystemInformation.VirtualScreen);
             if(rect.Width<=0 || rect.Height<=0) return;
-            try { g.CopyFromScreen(rect.Left,rect.Top,rect.Left-Left,rect.Top-Top,rect.Size,CopyPixelOperation.SourceCopy); }
+            try { g.CopyFromScreen(rect.Left,rect.Top,rect.Left-left,rect.Top-top,rect.Size,CopyPixelOperation.SourceCopy); }
             catch(System.ComponentModel.Win32Exception) { return; }
         }
         Render();
@@ -382,7 +407,28 @@ sealed partial class Lupp : Form
                     app.Render();
                     if(app.surface.GetPixel(c+c/2,c).R!=0 || app.surface.GetPixel(c+app.R-1,c).R!=255)
                         throw new Exception("Field");
-                    app.Toggle(); app.SetZoom(1); app.Render(); app.SetZoom(2); app.Toggle();
+                    app.Toggle(); app.SetZoom(1); app.Render();
+                    app.ScrollGlass(-360,false,true);
+                    if(app.zoom!=.5 || app.center!=2*c) throw new Exception("Wide zoom");
+                    app.Render();
+                    app.grip=new Point((int)(388*app.ScaleFactor),(int)(388*app.ScaleFactor));
+                    Point start=app.grip;
+                    app.TurnDial(new Point(start.X,start.Y+36),true);
+                    if(app.mode!=Mode.Clip) throw new Exception("Dial");
+                    using(var g=Graphics.FromImage(app.source)) {
+                        g.Clear(Color.White);
+                        g.FillRectangle(Brushes.Blue,2*c+40,2*c,1,1);
+                    }
+                    app.Render();
+                    using(var image=app.CropSelection(true)) {
+                        if(image.Width!=2*app.Selection.Width || image.Height!=2*app.Selection.Height ||
+                           image.GetPixel(image.Width/2+40,image.Height/2).R!=0 ||
+                           app.surface.GetPixel(c+20,c).R!=0) throw new Exception("Clip");
+                    }
+                    app.TurnDial(app.grip,true);
+                    app.ScrollGlass(120,false);
+                    if(app.mode!=Mode.Normal || app.zoom!=.75) throw new Exception("Return");
+                    app.SetZoom(2); app.Toggle();
                 }
                 return;
             }
@@ -392,13 +438,16 @@ sealed partial class Lupp : Form
                 app.timer.Tick+=delegate {
                     frames++;
                     if(frames==2 || frames==6 || frames==10) app.ResizeGlass(frames==2?15:frames==6?6:10);
-                    if(frames==3 || frames==9) {
+                    if(frames==4) app.ScrollGlass(-720,false,true);
+                    if(frames==3 || frames==5 || frames==9) {
                         int pos=(int)(388*app.ScaleFactor);
                         var click=new MouseEventArgs(MouseButtons.Left,1,pos,pos,0);
                         app.OnMouseDown(click);
+                        if(frames!=9) click=new MouseEventArgs(MouseButtons.Left,1,pos,pos+(frames==3?-35:78),0);
+                        app.OnMouseMove(click);
                         app.OnMouseUp(click);
                         int copy=(int)(432*app.ScaleFactor);
-                        if(app.ocr!=(frames==3) || app.ButtonAt(new Point(copy,copy))!=(app.ocr?2:0)) {
+                        if(app.mode!=(frames==3?Mode.Ocr:frames==5?Mode.Clip:Mode.Normal) || app.ButtonAt(new Point(copy,copy))!=(app.mode!=Mode.Normal?2:0)) {
                             app.Close(); return;
                         }
                     }
